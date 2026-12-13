@@ -6,7 +6,7 @@ use std::{
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
 use crate::{
-    backend::input::{ButtonState, KeyState, Keycode},
+    backend::input::{ButtonState, InputTime, KeyState, Keycode},
     input::{
         SeatHandler,
         keyboard::{
@@ -170,7 +170,7 @@ impl PopupGrabInner {
                 }
             }
             PopupUngrabStrategy::All => {
-                let grabs = guard.active_grabs.drain(..).collect::<Vec<_>>();
+                let grabs = std::mem::take(&mut guard.active_grabs);
 
                 if let Some(grab) = grabs.first() {
                     let dismissed = PopupManager::dismiss_popup(root, grab);
@@ -432,6 +432,26 @@ where
     }
 }
 
+impl<D> PopupKeyboardGrab<D>
+where
+    D: SeatHandler + 'static,
+    <D as SeatHandler>::KeyboardFocus: WaylandFocus + From<PopupKind>,
+    <D as SeatHandler>::PointerFocus: From<<D as SeatHandler>::KeyboardFocus> + WaylandFocus,
+{
+    fn update_grab(&mut self, data: &mut D, handle: &mut KeyboardInnerHandle<'_, D>, serial: Serial) {
+        // Check if the grab changed and update the focus
+        // If the grab has ended this will return the root
+        // surface to restore the client expected focus.
+        if let Some(focus) = self.popup_grab.current_grab() {
+            handle.set_focus(data, Some(focus), serial);
+        }
+
+        if self.popup_grab.has_ended() {
+            handle.unset_grab(self, data, serial, false);
+        }
+    }
+}
+
 impl<D> KeyboardGrab<D> for PopupKeyboardGrab<D>
 where
     D: SeatHandler + 'static,
@@ -446,20 +466,22 @@ where
         state: KeyState,
         modifiers: Option<ModifiersState>,
         serial: Serial,
-        time: u32,
+        time: InputTime,
     ) {
-        // Check if the grab changed and update the focus
-        // If the grab has ended this will return the root
-        // surface to restore the client expected focus.
-        if let Some(focus) = self.popup_grab.current_grab() {
-            handle.set_focus(data, Some(focus), serial);
-        }
-
-        if self.popup_grab.has_ended() {
-            handle.unset_grab(self, data, serial, false);
-        }
-
+        self.update_grab(data, handle, serial);
         handle.input(data, keycode, state, modifiers, serial, time)
+    }
+
+    fn input_repeat(
+        &mut self,
+        data: &mut D,
+        handle: &mut KeyboardInnerHandle<'_, D>,
+        keycode: Keycode,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        self.update_grab(data, handle, serial);
+        handle.input_repeat(data, keycode, serial, time)
     }
 
     fn set_focus(

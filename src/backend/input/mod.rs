@@ -7,14 +7,54 @@ pub use xkbcommon::xkb::Keycode;
 mod tablet;
 
 pub use tablet::{
-    ProximityState, TabletToolAxisEvent, TabletToolButtonEvent, TabletToolCapabilities, TabletToolDescriptor,
-    TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState, TabletToolType,
+    ProximityState, TabletPadButtonEvent, TabletPadEvent, TabletPadRingEvent, TabletPadRingSource,
+    TabletPadStripEvent, TabletPadStripSource, TabletToolAxisEvent, TabletToolButtonEvent,
+    TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent, TabletToolProximityEvent,
+    TabletToolTipEvent, TabletToolTipState, TabletToolType,
 };
 
 #[cfg(feature = "wayland_frontend")]
 use wayland_server::protocol::wl_pointer;
 
-use crate::utils::{Logical, Point, Raw, Size};
+use crate::utils::{Clock, Logical, Monotonic, Point, Raw, Size};
+
+/// Input timestamp in microseconds, with an undefined base.
+///
+/// Libinput does not guarantee that timestamps always increase monotonically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InputTime(u64);
+
+impl InputTime {
+    /// Current input time, for synthesizing input events that do not come from
+    /// the input backend.
+    ///
+    /// This assumes the input backend uses `CLOCK_MONOTONIC` timestamps. This
+    /// is guaranteed by `libinput` and `libei` timestamps, but is not required
+    /// by Wayland itself. In practice, this should be true across backends.
+    pub fn now() -> Self {
+        Self::from_millis(Clock::<Monotonic>::new().now().as_millis())
+    }
+
+    /// Input time from milliseconds
+    pub fn from_millis(milliseconds: u32) -> Self {
+        Self(u64::from(milliseconds) * 1000)
+    }
+
+    /// Input time from microseconds
+    pub fn from_micros(microseconds: u64) -> Self {
+        Self(microseconds)
+    }
+
+    /// Input time in milliseconds
+    pub fn millis(&self) -> u32 {
+        (self.0 / 1000) as u32
+    }
+
+    /// Input time in microseconds
+    pub fn micros(&self) -> u64 {
+        self.0
+    }
+}
 
 /// Trait for generic functions every input device does provide
 pub trait Device: PartialEq + Eq + std::hash::Hash {
@@ -52,18 +92,13 @@ pub enum DeviceCapability {
 
 /// Trait for generic functions every input event does provide
 pub trait Event<B: InputBackend> {
-    /// Timestamp in milliseconds
-    fn time_msec(&self) -> u32 {
-        (self.time() / 1000) as u32
-    }
-
     /// Timestamp in microseconds, with an undefined base.
     ///
     /// Libinput does not guarantee that timestamps always increase monotonically.
     // # TODO:
     // - check if events can even arrive out of order.
     // - Make stronger time guarantees, if possible
-    fn time(&self) -> u64;
+    fn time(&self) -> InputTime;
 
     /// Returns the device, that generated this event
     fn device(&self) -> B::Device;
@@ -79,7 +114,7 @@ pub trait Event<B: InputBackend> {
 pub enum UnusedEvent {}
 
 impl<B: InputBackend> Event<B> for UnusedEvent {
-    fn time(&self) -> u64 {
+    fn time(&self) -> InputTime {
         match *self {}
     }
 
@@ -672,6 +707,12 @@ pub trait InputBackend: Sized {
     type TabletToolTipEvent: TabletToolTipEvent<Self>;
     /// Type representing button events on tablet tool devices
     type TabletToolButtonEvent: TabletToolButtonEvent<Self>;
+    /// Type representing button events on tablet pad devices
+    type TabletPadButtonEvent: TabletPadButtonEvent<Self>;
+    /// Type representing ring events on tablet pad devices
+    type TabletPadRingEvent: TabletPadRingEvent<Self>;
+    /// Type representing strip events on tablet pad devices
+    type TabletPadStripEvent: TabletPadStripEvent<Self>;
     /// Type representing switch toggle events
     type SwitchToggleEvent: SwitchToggleEvent<Self>;
 
@@ -808,6 +849,24 @@ pub enum InputEvent<B: InputBackend> {
     TabletToolButton {
         /// The pointer button event
         event: B::TabletToolButtonEvent,
+    },
+
+    /// A tablet pad button was pressed or released
+    TabletPadButton {
+        /// The pad button event
+        event: B::TabletPadButtonEvent,
+    },
+
+    /// A tablet pad ring changed state
+    TabletPadRing {
+        /// The pad ring event
+        event: B::TabletPadRingEvent,
+    },
+
+    /// A tablet pad strip changed state
+    TabletPadStrip {
+        /// The pad strip event
+        event: B::TabletPadStripEvent,
     },
 
     /// A switch was toggled
